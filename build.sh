@@ -8,7 +8,7 @@
 #
 # Prüfkette, bevor irgendetwas gebaut wird:
 #   1. Signaturschlüssel  -> Fingerprint muss exakt Anthropics sein
-#   2. InRelease          -> GPG-Signatur von genau diesem Schlüssel
+#   2. InRelease bzw. Release+Release.gpg -> GPG-Signatur von genau diesem Schlüssel
 #   3. Packages           -> SHA-256 aus dem signierten Index
 #   4. claude-desktop.deb -> SHA-256 aus der Packages-Liste
 #   5. appimagetool + Runtime -> fest eingetragene SHA-256
@@ -68,6 +68,12 @@ fetch() { # ziel url
 	fi
 }
 
+# Wie fetch, gibt aber nur den HTTP-Code zurück statt abzubrechen
+try_fetch() { # ziel url
+	curl -sSL --retry 3 --retry-delay 2 --connect-timeout 20 \
+		-w '%{http_code}' -o "$1" "$2" || true
+}
+
 check_sha256() { # datei erwarteter_hash
 	local actual
 	actual=$(sha256sum "$1" | awk '{print $1}')
@@ -83,13 +89,24 @@ mapfile -t fprs < <(gpg --show-keys --with-colons key.asc | awk -F: '$1=="fpr"{p
 gpg --quiet --import key.asc
 echo "    Schlüssel ok: $ANTHROPIC_FPR"
 
-step 'Signierten Repo-Index (InRelease) prüfen'
-fetch InRelease "$REPO/dists/stable/InRelease"
-status=$(gpg --status-fd 1 --output Release --decrypt InRelease 2>/dev/null) \
-	|| die 'InRelease: Signaturprüfung fehlgeschlagen'
+step 'Signierten Repo-Index prüfen'
+# apt kennt zwei Formen: InRelease (Signatur eingebettet) oder
+# Release + Release.gpg (Signatur separat). Beide werden gleich streng geprüft.
+code=$(try_fetch InRelease "$REPO/dists/stable/InRelease")
+if [[ $code == 200 ]]; then
+	echo '    Form: InRelease'
+	status=$(gpg --status-fd 1 --output Release --decrypt InRelease 2>/dev/null) \
+		|| die 'InRelease: Signaturprüfung fehlgeschlagen'
+else
+	echo "    InRelease nicht vorhanden ($code), nutze Release + Release.gpg"
+	fetch Release "$REPO/dists/stable/Release"
+	fetch Release.gpg "$REPO/dists/stable/Release.gpg"
+	status=$(gpg --status-fd 1 --verify Release.gpg Release 2>/dev/null) \
+		|| die 'Release: Signaturprüfung fehlgeschlagen'
+fi
 # VALIDSIG: letztes Feld = Fingerprint des Hauptschlüssels
 grep -qE "^\[GNUPG:\] VALIDSIG .* ${ANTHROPIC_FPR}\$" <<<"$status" \
-	|| die 'InRelease ist nicht von Anthropics Schlüssel signiert'
+	|| die 'Repo-Index ist nicht von Anthropics Schlüssel signiert'
 echo '    Signatur ok'
 
 step 'Paketliste laden und gegen signierten Index prüfen'
