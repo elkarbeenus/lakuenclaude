@@ -70,6 +70,8 @@ chmod +x "$BIN"/*
 
 export PATH="$BIN:$PATH"
 export HOME="$T/home" XDG_DATA_HOME="$T/home/.local/share"
+# GitHub-Runner setzen XDG_CONFIG_HOME u. a. global – für die Tests fest auf $HOME
+export XDG_CONFIG_HOME="$T/home/.config" XDG_STATE_HOME="$T/home/.local/state"
 export LAKUEN_UPDATE_API="http://127.0.0.1:$PORT/api/latest"
 export LAKUEN_DOWNLOAD_BASE="http://127.0.0.1:$PORT/download"
 export no_proxy='127.0.0.1' NO_PROXY='127.0.0.1'

@@ -30,6 +30,9 @@ echo '    ok'
 echo '--> Startet die App und öffnet sie ein Fenster? (max. 45 s)'
 wm_class=$(cat "$R/lakuen-wmclass")
 mkdir -p "$T/home"
+# GitHub-Runner setzen XDG-Pfade global – für den Test fest auf das Test-Home
+export XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" \
+	XDG_STATE_HOME="$T/home/.local/state" XDG_CACHE_HOME="$T/home/.cache"
 display=":$((90 + RANDOM % 9))"
 Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 xvfb_pid=$!
