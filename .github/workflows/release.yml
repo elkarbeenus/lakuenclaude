@@ -1,0 +1,112 @@
+name: Bauen, testen, Release
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '23 4 * * *'   # täglich: neue Anthropic-Version?
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Release auch ohne neue Anthropic-Version erstellen'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # Release anlegen
+      id-token: write       # Herkunftsnachweis (Attestation)
+      attestations: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Werkzeuge installieren
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libarchive-tools xvfb xauth shellcheck
+
+      - name: Skripte prüfen (shellcheck)
+        run: shellcheck build.sh AppRun tests/*.sh
+
+      - name: Updater-Tests
+        run: bash tests/test-updater.sh
+
+      - name: Aus offiziellem Anthropic-.deb bauen (mit Signaturprüfung)
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./build.sh dist
+
+      - name: Smoke-Test (App startet wirklich)
+        run: bash tests/smoke-test.sh dist/Lakuen-Claude-x86_64.AppImage
+
+      - name: Entscheiden, ob ein Release nötig ist
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ inputs.force }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          anth=$(cat dist/anthropic-version)
+          tag=$(cat dist/release-tag)
+          existing=$(gh release list -R "$GITHUB_REPOSITORY" --limit 500 --json tagName -q '.[].tagName')
+          release=false
+          reason=''
+          if ! printf '%s\n' "$existing" | awk -v p="v${anth}-r" 'index($0,p)==1{f=1} END{exit !f}'; then
+            release=true; reason="Neue Anthropic-Version $anth"
+          fi
+          if [ "$EVENT" = workflow_dispatch ] && [ "$FORCE" = true ]; then
+            release=true; reason=${reason:-'Manuell ausgelöst'}
+          fi
+          if [ "$EVENT" = push ] && printf '%s' "$COMMIT_MSG" | grep -qF '[release]'; then
+            release=true; reason=${reason:-'Neue Version des Starters/Updaters'}
+          fi
+          echo "Anthropic: $anth  Tag: $tag  Release: $release  ($reason)"
+          {
+            echo "release=$release"
+            echo "tag=$tag"
+            echo "anth=$anth"
+            echo "reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Herkunftsnachweis erzeugen
+        if: steps.decide.outputs.release == 'true'
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: dist/Lakuen-Claude-x86_64.AppImage
+
+      - name: Release veröffentlichen
+        if: steps.decide.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          ANTH: ${{ steps.decide.outputs.anth }}
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          sha=$(awk '{print $1}' dist/SHA256SUMS)
+          cat > notes.md <<EOF
+          **$REASON**
+
+          - Enthält Claude Desktop **$ANTH** – das offizielle Linux-Paket von Anthropic, unverändert.
+          - Herkunft geprüft: Anthropics Signaturschlüssel \`31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE\` → signierter Paketindex → SHA-256 des .deb.
+          - Gebaut von GitHub Actions aus Commit \`$GITHUB_SHA\`.
+
+          SHA-256 \`Lakuen-Claude-x86_64.AppImage\`: \`$sha\`
+
+          Herkunft selbst prüfen: \`gh attestation verify Lakuen-Claude-x86_64.AppImage -R $GITHUB_REPOSITORY\`
+          EOF
+          gh release create "$TAG" \
+            dist/Lakuen-Claude-x86_64.AppImage dist/SHA256SUMS \
+            --target "$GITHUB_SHA" \
+            --title "Lakuen Claude $TAG" \
+            --notes-file notes.md \
+            --latest

@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# AppRun – Starter von "Lakuen Claude".
+#
+# Macht genau drei Dinge, dann startet es Anthropics unveränderte App:
+#   1. Startmenü-Eintrag + claude://-Handler anlegen (für den Login aus dem Browser)
+#   2. Beim Start auf GitHub nach einem neuen Release schauen und auf Wunsch
+#      herunterladen, Prüfsumme kontrollieren und das AppImage ersetzen
+#   3. Chromium-Sandbox nur abschalten, wenn das System keine User-Namespaces erlaubt
+#
+# Schalter (Umgebungsvariablen):
+#   LAKUEN_NO_UPDATE=1   Update-Prüfung überspringen
+#   LAKUEN_FLAGS="..."   zusätzliche Startparameter für die App (z. B. --disable-gpu)
+
+set -u
+
+HERE=$(dirname "$(readlink -f "$0")")
+GH_REPO='elkarbeenus/lakuenclaude'
+ASSET='Lakuen-Claude-x86_64.AppImage'
+API_URL=${LAKUEN_UPDATE_API:-"https://api.github.com/repos/$GH_REPO/releases/latest"}
+DL_BASE=${LAKUEN_DOWNLOAD_BASE:-"https://github.com/$GH_REPO/releases/download"}
+APP="$HERE/usr/lib/claude-desktop/claude-desktop"
+CURRENT=$(cat "$HERE/lakuen-release" 2>/dev/null || echo 'v0')
+WM_CLASS=$(cat "$HERE/lakuen-wmclass" 2>/dev/null || echo 'claude-desktop')
+TITLE='Lakuen Claude'
+
+if [[ ${1:-} == --version ]]; then
+	echo "Lakuen Claude $CURRENT"
+	exit 0
+fi
+
+# --- kleine Dialog-Helfer (KDE zuerst, dann zenity, sonst Terminal) ----------
+ask_update() { # $1 = Text
+	if command -v kdialog >/dev/null; then
+		kdialog --title "$TITLE" --yes-label 'Aktualisieren' --no-label 'Später' --yesno "$1"
+	elif command -v zenity >/dev/null; then
+		zenity --question --title="$TITLE" --ok-label='Aktualisieren' --cancel-label='Später' --text="$1"
+	else
+		echo "$1 (kein Dialogprogramm gefunden – Update übersprungen)" >&2
+		return 1
+	fi
+}
+notify() { # $1 = Text
+	if command -v kdialog >/dev/null; then
+		kdialog --title "$TITLE" --passivepopup "$1" 6 >/dev/null 2>&1 &
+	elif command -v notify-send >/dev/null; then
+		notify-send "$TITLE" "$1" >/dev/null 2>&1 &
+	fi
+	echo "$TITLE: $1" >&2
+}
+error_box() { # $1 = Text
+	if command -v kdialog >/dev/null; then
+		kdialog --title "$TITLE" --error "$1"
+	elif command -v zenity >/dev/null; then
+		zenity --error --title="$TITLE" --text="$1"
+	fi
+	echo "$TITLE: $1" >&2
+}
+
+# --- 1. Startmenü + claude://-Handler -----------------------------------------
+integrate() {
+	local appimage=${APPIMAGE:-}
+	[[ -n $appimage && -f $appimage ]] || return 0
+	# Pfade mit Sonderzeichen würden die .desktop-Datei kaputt machen
+	[[ $appimage =~ ^[A-Za-z0-9/._\ +-]+$ ]] || return 0
+
+	local data=${XDG_DATA_HOME:-$HOME/.local/share}
+	local apps="$data/applications" icons="$data/icons/hicolor/256x256/apps"
+	local desktop="$apps/lakuen-claude.desktop"
+	local want
+	want=$(cat <<EOF
+[Desktop Entry]
+Type=Application
+Name=Lakuen Claude
+Comment=Claude Desktop (offizielles Anthropic-Paket als AppImage)
+Exec="$appimage" %U
+Icon=lakuen-claude
+Terminal=false
+Categories=Office;Utility;
+MimeType=x-scheme-handler/claude;
+StartupWMClass=$WM_CLASS
+EOF
+)
+	[[ -f $desktop && $(cat "$desktop") == "$want" ]] && return 0
+
+	mkdir -p "$apps" "$icons" || return 0
+	printf '%s\n' "$want" > "$desktop"
+	cp -f "$HERE/lakuen-claude.png" "$icons/lakuen-claude.png" 2>/dev/null
+	command -v update-desktop-database >/dev/null && update-desktop-database "$apps" >/dev/null 2>&1
+	command -v xdg-mime >/dev/null && xdg-mime default lakuen-claude.desktop x-scheme-handler/claude >/dev/null 2>&1
+	return 0
+}
+
+# --- 2. Updater ----------------------------------------------------------------
+do_update() { # $1 = neuer Tag
+	local latest=$1 target=$APPIMAGE dir tmp sums expected actual
+	dir=$(dirname "$target")
+	tmp="$target.update"
+	sums="$target.sha256sums"
+
+	if [[ ! -w $dir ]]; then
+		error_box "Update nicht möglich: kein Schreibrecht in $dir"
+		return 1
+	fi
+
+	notify "Update $latest wird geladen – das dauert einen Moment …"
+	if ! curl -fsSL --retry 2 --connect-timeout 15 --max-time 1800 \
+			-o "$tmp" "$DL_BASE/$latest/$ASSET" \
+		|| ! curl -fsSL --retry 2 --max-time 60 -o "$sums" "$DL_BASE/$latest/SHA256SUMS"; then
+		rm -f "$tmp" "$sums"
+		error_box 'Download fehlgeschlagen. Es wird die bisherige Version gestartet.'
+		return 1
+	fi
+
+	expected=$(awk -v a="$ASSET" '$2==a || $2=="*"a {print $1; exit}' "$sums")
+	actual=$(sha256sum "$tmp" | awk '{print $1}')
+	rm -f "$sums"
+	if [[ -z $expected || $expected != "$actual" ]]; then
+		rm -f "$tmp"
+		error_box 'Prüfsumme des Updates stimmt nicht – Update verworfen. Es wird die bisherige Version gestartet.'
+		return 1
+	fi
+
+	if ! { chmod 755 "$tmp" && mv -f "$tmp" "$target"; }; then
+		rm -f "$tmp"
+		error_box 'Update konnte nicht installiert werden.'
+		return 1
+	fi
+	notify "Aktualisiert auf $latest"
+	# Neue Version starten (ohne erneute Prüfung)
+	LAKUEN_NO_UPDATE=1 exec "$target"
+}
+
+check_update() {
+	[[ ${LAKUEN_NO_UPDATE:-0} == 1 ]] && return 0
+	[[ -n ${APPIMAGE:-} && -f ${APPIMAGE:-} ]] || return 0   # nur als AppImage
+	[[ $# -eq 0 ]] || return 0                               # z. B. claude://-Login-Link
+	pgrep -x claude-desktop >/dev/null 2>&1 && return 0      # läuft schon
+	command -v curl >/dev/null || return 0
+
+	local json latest newest
+	json=$(curl -fsS --connect-timeout 3 --max-time 6 \
+		-H 'Accept: application/vnd.github+json' "$API_URL" 2>/dev/null) || return 0
+	latest=$(grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$json" | head -n1 \
+		| sed 's/.*"\([^"]*\)"$/\1/')
+	[[ $latest =~ ^v[0-9A-Za-z.+~-]+$ ]] || return 0
+	[[ $latest == "$CURRENT" ]] && return 0
+	newest=$(printf '%s\n%s\n' "${CURRENT#v}" "${latest#v}" | sort -V | tail -n1)
+	[[ $newest == "${latest#v}" ]] || return 0
+
+	ask_update "$(printf 'Neue Version verfügbar: %s\nInstalliert: %s\n\nJetzt aktualisieren?' "$latest" "$CURRENT")" \
+		|| return 0
+	do_update "$latest"
+}
+
+integrate
+check_update "$@"
+
+# --- 3. Starten ----------------------------------------------------------------
+flags=()
+if command -v unshare >/dev/null && ! unshare -Ur true >/dev/null 2>&1; then
+	# Ohne User-Namespaces kann Chromium seinen Sandbox nicht aufbauen
+	flags+=(--no-sandbox)
+fi
+# shellcheck disable=SC2206  # LAKUEN_FLAGS soll bewusst an Leerzeichen getrennt werden
+extra=(${LAKUEN_FLAGS:-})
+
+cd "$HOME" || exit 1
+exec "$APP" "${flags[@]}" "${extra[@]}" "$@"
