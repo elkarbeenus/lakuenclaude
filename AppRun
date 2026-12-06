@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # AppRun – Starter von "Lakuen Claude".
 #
-# Macht genau drei Dinge, dann startet es Anthropics unveränderte App:
+# Macht genau vier Dinge, dann startet es Anthropics unveränderte App:
 #   1. Startmenü-Eintrag + claude://-Handler anlegen (für den Login aus dem Browser)
 #   2. Beim Start auf GitHub nach einem neuen Release schauen und auf Wunsch
 #      herunterladen, Prüfsumme kontrollieren und das AppImage ersetzen
-#   3. Chromium-Sandbox nur abschalten, wenn das System keine User-Namespaces erlaubt
+#   3. Profile: mehrere Accounts parallel, jedes mit eigenem Datenordner
+#   4. Chromium-Sandbox nur abschalten, wenn das System keine User-Namespaces erlaubt
+#
+# Befehle:
+#   --version                 Version ausgeben
+#   --profile NAME [...]      mit Profil NAME starten (eigener Account)
+#   --new-profile [NAME]      Profil + Startmenü-Eintrag anlegen (ohne NAME: Eingabefenster)
+#   --remove-profile NAME     Startmenü-Eintrag entfernen (Daten bleiben erhalten)
+#   --list-profiles           Profile auflisten
 #
 # Schalter (Umgebungsvariablen):
 #   LAKUEN_NO_UPDATE=1   Update-Prüfung überspringen
@@ -22,6 +30,9 @@ APP="$HERE/usr/lib/claude-desktop/claude-desktop"
 CURRENT=$(cat "$HERE/lakuen-release" 2>/dev/null || echo 'v0')
 WM_CLASS=$(cat "$HERE/lakuen-wmclass" 2>/dev/null || echo 'claude-desktop')
 TITLE='Lakuen Claude'
+DATA_HOME=${XDG_DATA_HOME:-$HOME/.local/share}
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/lakuen-claude"
+PROFILES_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/lakuen-claude/profiles"
 
 if [[ ${1:-} == --version ]]; then
 	echo "Lakuen Claude $CURRENT"
@@ -56,6 +67,17 @@ error_box() { # $1 = Text
 	echo "$TITLE: $1" >&2
 }
 
+ask_text() { # $1 = Frage -> Antwort auf stdout
+	if command -v kdialog >/dev/null; then
+		kdialog --title "$TITLE" --inputbox "$1"
+	elif command -v zenity >/dev/null; then
+		zenity --entry --title="$TITLE" --text="$1"
+	else
+		local answer
+		read -r -p "$1 " answer && printf '%s\n' "$answer"
+	fi
+}
+
 # --- 1. Startmenü + claude://-Handler -----------------------------------------
 integrate() {
 	local appimage=${APPIMAGE:-}
@@ -63,8 +85,7 @@ integrate() {
 	# Pfade mit Sonderzeichen würden die .desktop-Datei kaputt machen
 	[[ $appimage =~ ^[A-Za-z0-9/._\ +-]+$ ]] || return 0
 
-	local data=${XDG_DATA_HOME:-$HOME/.local/share}
-	local apps="$data/applications" icons="$data/icons/hicolor/256x256/apps"
+	local apps="$DATA_HOME/applications" icons="$DATA_HOME/icons/hicolor/256x256/apps"
 	local desktop="$apps/lakuen-claude.desktop"
 	local want
 	want=$(cat <<EOF
@@ -78,6 +99,11 @@ Terminal=false
 Categories=Office;Utility;
 MimeType=x-scheme-handler/claude;
 StartupWMClass=$WM_CLASS
+Actions=new-profile;
+
+[Desktop Action new-profile]
+Name=Neues Profil (weiterer Account) …
+Exec="$appimage" --new-profile
 EOF
 )
 	[[ -f $desktop && $(cat "$desktop") == "$want" ]] && return 0
@@ -126,7 +152,10 @@ do_update() { # $1 = neuer Tag
 		return 1
 	fi
 	notify "Aktualisiert auf $latest"
-	# Neue Version starten (ohne erneute Prüfung)
+	# Neue Version starten (ohne erneute Prüfung, im selben Profil)
+	if [[ -n ${PROFILE:-} ]]; then
+		LAKUEN_NO_UPDATE=1 exec "$target" --profile "$PROFILE"
+	fi
 	LAKUEN_NO_UPDATE=1 exec "$target"
 }
 
@@ -152,14 +181,91 @@ check_update() {
 	do_update "$latest"
 }
 
+
+# --- 3. Profile (mehrere Accounts) ---------------------------------------------
+# Jedes Profil hat einen eigenen Datenordner (Anmeldung, Einstellungen, Verläufe).
+# Das Standardprofil nutzt den normalen Ordner der App (~/.config/Claude).
+valid_profile() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9\ _-]{0,31}$ ]]; }
+profile_slug() { printf '%s' "$1" | tr 'A-Z ' 'a-z-'; }
+
+new_profile() { # [$1 = Name]
+	local name=${1:-} appimage=${APPIMAGE:-} slug file
+	[[ -n $appimage && -f $appimage ]] || { echo 'Nur aus dem AppImage heraus möglich.' >&2; return 1; }
+	[[ -n $name ]] || name=$(ask_text 'Name für das neue Profil (z. B. Arbeit):') || return 1
+	if ! valid_profile "$name"; then
+		error_box "Ungültiger Profilname: \"$name\" (erlaubt: Buchstaben, Zahlen, Leerzeichen, _ und -, max. 32 Zeichen)"
+		return 1
+	fi
+	slug=$(profile_slug "$name")
+	file="$DATA_HOME/applications/lakuen-claude-profile-$slug.desktop"
+	mkdir -p "$DATA_HOME/applications" "$PROFILES_DIR/$name"
+	cat > "$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Lakuen Claude ($name)
+Comment=Claude Desktop – Profil $name
+Exec="$appimage" --profile "$name" %U
+Icon=lakuen-claude
+Terminal=false
+Categories=Office;Utility;
+StartupWMClass=$WM_CLASS
+EOF
+	command -v update-desktop-database >/dev/null && update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1
+	notify "Profil \"$name\" angelegt. Starte \"Lakuen Claude ($name)\" aus dem Startmenü und melde dich dort an."
+	return 0
+}
+
+remove_profile() { # $1 = Name
+	local name=${1:-}
+	valid_profile "$name" || { echo "Ungültiger Profilname: $name" >&2; return 1; }
+	rm -f "$DATA_HOME/applications/lakuen-claude-profile-$(profile_slug "$name").desktop"
+	echo "Startmenü-Eintrag für \"$name\" entfernt. Daten liegen weiter in: $PROFILES_DIR/$name"
+}
+
+list_profiles() {
+	echo '(Standard)'
+	[[ -d $PROFILES_DIR ]] || return 0
+	local d
+	for d in "$PROFILES_DIR"/*/; do
+		[[ -d $d ]] && basename "$d"
+	done
+}
+
+# --- Befehle auswerten -----------------------------------------------------------
+case ${1:-} in
+	--new-profile)    shift; new_profile "${1:-}"; exit $? ;;
+	--remove-profile) shift; remove_profile "${1:-}"; exit $? ;;
+	--list-profiles)  list_profiles; exit 0 ;;
+esac
+
+PROFILE=${LAKUEN_PROFILE:-}
+if [[ ${1:-} == --profile ]]; then
+	PROFILE=${2:-}
+	shift 2 2>/dev/null || shift
+fi
+mkdir -p "$STATE_DIR" 2>/dev/null
+if [[ -z $PROFILE && ${1:-} == claude://* && -f $STATE_DIR/last-profile ]]; then
+	# Login-Rücksprung aus dem Browser: an das zuletzt gestartete Profil geben
+	PROFILE=$(cat "$STATE_DIR/last-profile")
+fi
+if [[ -n $PROFILE ]] && ! valid_profile "$PROFILE"; then
+	error_box "Ungültiger Profilname: $PROFILE"
+	exit 1
+fi
+[[ ${1:-} == claude://* ]] || printf '%s\n' "$PROFILE" > "$STATE_DIR/last-profile" 2>/dev/null
+
 integrate
 check_update "$@"
 
-# --- 3. Starten ----------------------------------------------------------------
+# --- 4. Starten ----------------------------------------------------------------
 flags=()
 if command -v unshare >/dev/null && ! unshare -Ur true >/dev/null 2>&1; then
 	# Ohne User-Namespaces kann Chromium seinen Sandbox nicht aufbauen
 	flags+=(--no-sandbox)
+fi
+if [[ -n $PROFILE ]]; then
+	mkdir -p "$PROFILES_DIR/$PROFILE"
+	flags+=("--user-data-dir=$PROFILES_DIR/$PROFILE")
 fi
 # shellcheck disable=SC2206  # LAKUEN_FLAGS soll bewusst an Leerzeichen getrennt werden
 extra=(${LAKUEN_FLAGS:-})

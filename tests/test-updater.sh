@@ -132,6 +132,47 @@ rm -f "$desk"; run >/dev/null
 grep -q 'default lakuen-claude.desktop x-scheme-handler/claude' "$T/xdg.log" \
 	&& ok 'claude://-Handler wird bei xdg-mime registriert' || bad 'xdg-mime nicht aufgerufen'
 
+echo
+echo 'Profil-Tests'
+PDIR="$HOME/.config/lakuen-claude/profiles"
+STATE="$HOME/.local/state/lakuen-claude/last-profile"
+
+fresh; set_latest v1.0.0-r1
+out=$(run)
+[[ $out != *--user-data-dir* ]] && ok 'Standardprofil -> normaler Datenordner' || bad "Standard: $out"
+[[ -f $STATE && -z $(cat "$STATE") ]] && ok 'Standardprofil wird als zuletzt genutzt gemerkt' || bad 'last-profile (Standard)'
+
+out=$(run --profile Arbeit)
+[[ $out == *"--user-data-dir=$PDIR/Arbeit"* ]] && ok '--profile Arbeit -> eigener Datenordner' || bad "Profil: $out"
+[[ -d $PDIR/Arbeit && $(cat "$STATE") == Arbeit ]] && ok 'Profilordner angelegt + gemerkt' || bad 'Profilordner/State'
+
+out=$(run 'claude://login?code=1')
+[[ $out == *"--user-data-dir=$PDIR/Arbeit"*'claude://login?code=1' ]] \
+	&& ok 'Login-Link geht an zuletzt gestartetes Profil' || bad "Login-Routing: $out"
+[[ $(cat "$STATE") == Arbeit ]] && ok 'Login-Link ändert gemerktes Profil nicht' || bad 'State durch Link geändert'
+
+out=$("$INST" --profile 'Zwei Wörter' 2>&1 || true)
+[[ $out == *'Ungültiger Profilname'* && $out != RUN* ]] && ok 'ungültiger Profilname -> abgelehnt' || bad "ungültig: $out"
+out=$("$INST" --profile '../../etc' 2>&1 || true)
+[[ $out == *'Ungültiger Profilname'* ]] && ok 'Pfad im Profilnamen -> abgelehnt' || bad "Pfad: $out"
+
+run --new-profile 'Uni 2' >/dev/null 2>&1
+pf="$XDG_DATA_HOME/applications/lakuen-claude-profile-uni-2.desktop"
+grep -qx "Exec=\"$INST\" --profile \"Uni 2\" %U" "$pf" 2>/dev/null && grep -qx 'Name=Lakuen Claude (Uni 2)' "$pf" \
+	&& ok '--new-profile legt Startmenü-Eintrag an' || bad 'new-profile Desktop-Datei'
+! grep -q MimeType "$pf" && ok 'Profil-Eintrag übernimmt keinen claude://-Handler' || bad 'MimeType im Profil'
+out=$(run --profile 'Uni 2')
+[[ $out == *"--user-data-dir=$PDIR/Uni 2"* ]] && ok 'Profil mit Leerzeichen startet' || bad "Uni 2: $out"
+out=$(run --list-profiles)
+[[ $out == *'(Standard)'*Arbeit*'Uni 2'* ]] && ok '--list-profiles' || bad "list: $out"
+run --remove-profile 'Uni 2' >/dev/null
+[[ ! -e $pf && -d "$PDIR/Uni 2" ]] && ok '--remove-profile: Eintrag weg, Daten bleiben' || bad 'remove-profile'
+grep -q 'Actions=new-profile;' "$desk" && ok 'Rechtsklick-Aktion „Neues Profil“ im Startmenü' || bad 'Desktop Action fehlt'
+
+fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
+out=$(run --profile Arbeit)
+[[ $out == 'RUN v1.1.0-r2 '*"--user-data-dir=$PDIR/Arbeit"* ]] && ok 'Update im Profil -> Neustart im selben Profil' || bad "Update+Profil: $out"
+
 out=$("$T/appdir-v1.0.0-r1/AppRun" --version)
 [[ $out == 'Lakuen Claude v1.0.0-r1' ]] && ok '--version' || bad "--version: $out"
 

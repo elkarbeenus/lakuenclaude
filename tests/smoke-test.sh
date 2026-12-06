@@ -66,6 +66,32 @@ fi
 echo "    Fenster gefunden: \"$(DISPLAY=$display xdotool getwindowname "$found" 2>/dev/null)\" (Klasse $wm_class)"
 sleep 5
 kill -0 "$app_pid" 2>/dev/null || { stop_all; fail 'App ist kurz nach dem Öffnen abgestürzt'; }
+echo '    ok'
+
+echo '--> Zweites Profil parallel (eigener Account)'
+DISPLAY=$display HOME="$T/home" LAKUEN_NO_UPDATE=1 \
+	"$APPIMAGE_FILE" --profile CI >"$T/app2.log" 2>&1 &
+app2_pid=$!
+windows=0
+for _ in $(seq 45); do
+	kill -0 "$app2_pid" 2>/dev/null || {
+		tail -n 20 "$T/app2.log" | sed 's/^/    /'
+		stop_all
+		fail 'Zweites Profil hat sich beendet (läuft nicht parallel zum ersten)'
+	}
+	windows=$(DISPLAY=$display xdotool search --onlyvisible --class "^${wm_class}\$" 2>/dev/null | wc -l)
+	[[ $windows -ge 2 ]] && break
+	sleep 1
+done
+profile_dir="$T/home/.config/lakuen-claude/profiles/CI"
+profile_files=$(find "$profile_dir" -mindepth 1 2>/dev/null | wc -l)
+echo "    Fenster: $windows, Dateien im Profilordner: $profile_files"
+if [[ $windows -lt 2 || $profile_files -eq 0 ]]; then
+	tail -n 20 "$T/app2.log" | sed 's/^/    /'
+	stop_all
+	fail "Profil-Test fehlgeschlagen (Fenster: $windows, Profildateien: $profile_files)"
+fi
+[[ -d $T/home/.config/Claude ]] || { stop_all; fail 'Standardprofil hat keinen eigenen Datenordner'; }
 stop_all
 [[ -f $T/home/.local/share/applications/lakuen-claude.desktop ]] || fail 'Startmenü-Eintrag wurde nicht angelegt'
 echo '    ok'
