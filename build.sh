@@ -56,6 +56,18 @@ cd "$WORK"
 export GNUPGHOME="$WORK/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 
+# Download mit Wiederholung; bei Fehler Adresse + HTTP-Code melden
+# (in GitHub Actions als sichtbare Fehlermeldung)
+fetch() { # ziel url
+	local code
+	code=$(curl -sSL --retry 3 --retry-delay 2 --connect-timeout 20 \
+		-w '%{http_code}' -o "$1" "$2") || code="curl-Fehler ${code:-}"
+	if [[ $code != 200 ]]; then
+		[[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error::Download fehlgeschlagen ($code): $2"
+		die "Download fehlgeschlagen ($code): $2"
+	fi
+}
+
 check_sha256() { # datei erwarteter_hash
 	local actual
 	actual=$(sha256sum "$1" | awk '{print $1}')
@@ -64,7 +76,7 @@ check_sha256() { # datei erwarteter_hash
 }
 
 step 'Anthropics Signaturschlüssel laden und Fingerprint prüfen'
-curl -fsSL -o key.asc "$KEY_URL"
+fetch key.asc "$KEY_URL"
 mapfile -t fprs < <(gpg --show-keys --with-colons key.asc | awk -F: '$1=="fpr"{print $10}')
 [[ ${#fprs[@]} -ge 1 && ${fprs[0]} == "$ANTHROPIC_FPR" ]] \
 	|| die "Unerwarteter Schlüssel: ${fprs[*]:-keiner}"
@@ -72,7 +84,7 @@ gpg --quiet --import key.asc
 echo "    Schlüssel ok: $ANTHROPIC_FPR"
 
 step 'Signierten Repo-Index (InRelease) prüfen'
-curl -fsSL -o InRelease "$REPO/dists/stable/InRelease"
+fetch InRelease "$REPO/dists/stable/InRelease"
 status=$(gpg --status-fd 1 --output Release --decrypt InRelease 2>/dev/null) \
 	|| die 'InRelease: Signaturprüfung fehlgeschlagen'
 # VALIDSIG: letztes Feld = Fingerprint des Hauptschlüssels
@@ -81,14 +93,25 @@ grep -qE "^\[GNUPG:\] VALIDSIG .* ${ANTHROPIC_FPR}\$" <<<"$status" \
 echo '    Signatur ok'
 
 step 'Paketliste laden und gegen signierten Index prüfen'
-pkgs_path="main/binary-${ARCH_DEB}/Packages"
-pkgs_sha=$(awk -v p="$pkgs_path" '
-	/^SHA256:/ {s=1; next}
-	/^[^ ]/    {s=0}
-	s && $3==p {print $1; exit}' Release)
-[[ -n $pkgs_sha ]] || die "Kein SHA-256 für $pkgs_path im signierten Index"
-curl -fsSL -o Packages "$REPO/dists/stable/$pkgs_path"
-check_sha256 Packages "$pkgs_sha"
+# Nimmt die unkomprimierte Liste, sonst .xz oder .gz – je nachdem, was der
+# signierte Index aufführt.
+pkgs_base="main/binary-${ARCH_DEB}/Packages"
+pkgs_path='' pkgs_sha=''
+for ext in '' .xz .gz; do
+	pkgs_sha=$(awk -v p="$pkgs_base$ext" '
+		/^SHA256:/ {s=1; next}
+		/^[^ ]/    {s=0}
+		s && $3==p {print $1; exit}' Release)
+	[[ -n $pkgs_sha ]] && { pkgs_path="$pkgs_base$ext"; break; }
+done
+[[ -n $pkgs_path ]] || die "Keine Paketliste für $ARCH_DEB im signierten Index"
+fetch "Packages.download" "$REPO/dists/stable/$pkgs_path"
+check_sha256 Packages.download "$pkgs_sha"
+case $pkgs_path in
+	*.xz) xz -dc Packages.download > Packages ;;
+	*.gz) gzip -dc Packages.download > Packages ;;
+	*)    mv Packages.download Packages ;;
+esac
 
 step 'Neueste claude-desktop-Version suchen'
 entry=$(awk -v RS= -F'\n' '
@@ -118,7 +141,7 @@ fi
 TAG="v${VERSION}-r${BUILD_NUMBER}"
 
 step "Paket laden und prüfen ($DEB_FILE)"
-curl -fsSL -o claude.deb "$REPO/$DEB_FILE"
+fetch claude.deb "$REPO/$DEB_FILE"
 check_sha256 claude.deb "$DEB_SHA"
 
 step 'Paket entpacken'
@@ -190,9 +213,9 @@ X-AppImage-Version=$TAG
 EOF
 
 step 'AppImage-Werkzeuge laden und prüfen'
-curl -fsSL -o appimagetool "$APPIMAGETOOL_URL"
+fetch appimagetool "$APPIMAGETOOL_URL"
 check_sha256 appimagetool "$APPIMAGETOOL_SHA256"
-curl -fsSL -o runtime "$RUNTIME_URL"
+fetch runtime "$RUNTIME_URL"
 check_sha256 runtime "$RUNTIME_SHA256"
 chmod +x appimagetool
 
