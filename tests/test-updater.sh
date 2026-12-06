@@ -3,6 +3,7 @@
 # Fake-App, Fake-GitHub (lokaler HTTP-Server) und Dialog-Attrappen.
 # shellcheck disable=SC2015,SC2016  # Test-Kurzschreibweise / bewusst wörtliches $0
 set -euo pipefail
+[[ -n ${GITHUB_ACTIONS:-} ]] && trap 'echo "::error::${BASH_SOURCE[0]##*/} Zeile $LINENO: $BASH_COMMAND"' ERR
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)
@@ -14,7 +15,11 @@ PORT=$((20000 + RANDOM % 20000))
 ASSET='Lakuen-Claude-x86_64.AppImage'
 pass=0 fail=0
 ok()  { echo "  ok   $1"; pass=$((pass + 1)); }
-bad() { echo "  FAIL $1"; fail=$((fail + 1)); }
+bad() {
+	echo "  FAIL $1"
+	[[ -n ${GITHUB_ACTIONS:-} ]] && echo "::error::Test fehlgeschlagen: $1"
+	fail=$((fail + 1))
+}
 
 # Fake-AppDir für Version $1 – "App" gibt nur Version + Argumente aus
 make_appdir() {

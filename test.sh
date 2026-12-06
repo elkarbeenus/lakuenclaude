@@ -7,6 +7,7 @@
 #
 # Ein Release entsteht in GitHub nur, wenn ./test.sh --full komplett grün ist.
 set -euo pipefail
+[[ -n ${GITHUB_ACTIONS:-} ]] && trap 'echo "::error::${BASH_SOURCE[0]##*/} Zeile $LINENO: $BASH_COMMAND"' ERR
 cd "$(dirname "$0")"
 
 full=false

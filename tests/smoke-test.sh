@@ -2,6 +2,7 @@
 # Prüft ein fertig gebautes AppImage: Aufbau, Version und ob die App wirklich startet.
 # Aufruf: tests/smoke-test.sh dist/Lakuen-Claude-x86_64.AppImage
 set -euo pipefail
+[[ -n ${GITHUB_ACTIONS:-} ]] && trap 'echo "::error::${BASH_SOURCE[0]##*/} Zeile $LINENO: $BASH_COMMAND"' ERR
 
 APPIMAGE_FILE=$(readlink -f "$1")
 T=$(mktemp -d)
@@ -79,12 +80,12 @@ for _ in $(seq 45); do
 		stop_all
 		fail 'Zweites Profil hat sich beendet (läuft nicht parallel zum ersten)'
 	}
-	windows=$(DISPLAY=$display xdotool search --onlyvisible --class "^${wm_class}\$" 2>/dev/null | wc -l)
+	windows=$( (DISPLAY=$display xdotool search --onlyvisible --class "^${wm_class}\$" 2>/dev/null || true) | wc -l)
 	[[ $windows -ge 2 ]] && break
 	sleep 1
 done
 profile_dir="$T/home/.config/lakuen-claude/profiles/CI"
-profile_files=$(find "$profile_dir" -mindepth 1 2>/dev/null | wc -l)
+profile_files=$( (find "$profile_dir" -mindepth 1 2>/dev/null || true) | wc -l)
 echo "    Fenster: $windows, Dateien im Profilordner: $profile_files"
 if [[ $windows -lt 2 || $profile_files -eq 0 ]]; then
 	tail -n 20 "$T/app2.log" | sed 's/^/    /'
