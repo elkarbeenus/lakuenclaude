@@ -1,8 +1,14 @@
-name: Bauen, testen, Release
+name: Testen und Release
+
+# Ablauf:
+#   1. "Testen"  – bei jedem Push, täglich und von Hand: ./test.sh --full
+#                  (shellcheck, Updater-Tests, verifizierter Build, Start-Test mit Fensterprüfung)
+#   2. "Release" – NUR wenn "Testen" grün ist. Veröffentlicht genau das getestete AppImage.
 
 on:
   push:
     branches: [main]
+  pull_request:
   schedule:
     - cron: '23 4 * * *'   # täglich: neue Anthropic-Version?
   workflow_dispatch:
@@ -16,37 +22,56 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  test:
+    name: Testen
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write       # Release anlegen
-      id-token: write       # Herkunftsnachweis (Attestation)
-      attestations: write
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Werkzeuge installieren
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libarchive-tools xvfb xauth shellcheck
+          sudo apt-get install -y -qq libarchive-tools xvfb xauth xdotool x11-utils shellcheck
 
-      - name: Skripte prüfen (shellcheck)
-        run: shellcheck build.sh AppRun tests/*.sh
-
-      - name: Updater-Tests
-        run: bash tests/test-updater.sh
-
-      - name: Aus offiziellem Anthropic-.deb bauen (mit Signaturprüfung)
+      - name: Alle Tests (./test.sh --full)
         env:
           BUILD_NUMBER: ${{ github.run_number }}
-        run: ./build.sh dist
+        run: ./test.sh --full
 
-      - name: Smoke-Test (App startet wirklich)
-        run: bash tests/smoke-test.sh dist/Lakuen-Claude-x86_64.AppImage
+      - name: Getestetes AppImage für den Release-Job aufheben
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: |
+            dist/Lakuen-Claude-x86_64.AppImage
+            dist/SHA256SUMS
+            dist/release-tag
+            dist/anthropic-version
+          retention-days: 7
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write       # Release anlegen
+      id-token: write       # Herkunftsnachweis (Attestation)
+      attestations: write
+    steps:
+      - name: Getestetes AppImage holen
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist
+
+      - name: Prüfsumme kontrollieren
+        run: cd dist && sha256sum -c SHA256SUMS
 
       - name: Entscheiden, ob ein Release nötig ist
         id: decide
@@ -98,6 +123,7 @@ jobs:
 
           - Enthält Claude Desktop **$ANTH** – das offizielle Linux-Paket von Anthropic, unverändert.
           - Herkunft geprüft: Anthropics Signaturschlüssel \`31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE\` → signierter Paketindex → SHA-256 des .deb.
+          - Alle Tests bestanden (Updater-Tests, Build, Start-Test mit Fensterprüfung).
           - Gebaut von GitHub Actions aus Commit \`$GITHUB_SHA\`.
 
           SHA-256 \`Lakuen-Claude-x86_64.AppImage\`: \`$sha\`
@@ -106,6 +132,7 @@ jobs:
           EOF
           gh release create "$TAG" \
             dist/Lakuen-Claude-x86_64.AppImage dist/SHA256SUMS \
+            -R "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "Lakuen Claude $TAG" \
             --notes-file notes.md \

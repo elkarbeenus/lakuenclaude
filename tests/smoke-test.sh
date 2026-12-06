@@ -7,6 +7,7 @@ APPIMAGE_FILE=$(readlink -f "$1")
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export APPIMAGE_EXTRACT_AND_RUN=1   # CI hat kein FUSE
+for c in Xvfb xdotool xprop; do command -v "$c" >/dev/null || { echo "::error::$c fehlt"; exit 1; }; done
 fail() { echo "::error::$*"; exit 1; }
 
 echo '--> Version'
@@ -25,18 +26,47 @@ cmp -s "$R/AppRun" "$(dirname "$0")/../AppRun" || fail 'AppRun im Image weicht v
 [[ -z $(find "$R" -perm -4000) ]] || fail 'SUID-Datei im Image'
 echo '    ok'
 
-echo '--> Startet die App? (25 s unter virtuellem Bildschirm)'
+echo '--> Startet die App und öffnet sie ein Fenster? (max. 45 s)'
+wm_class=$(cat "$R/lakuen-wmclass")
 mkdir -p "$T/home"
-set +e
-HOME="$T/home" LAKUEN_NO_UPDATE=1 timeout 25 \
-	xvfb-run -a -s '-screen 0 1280x800x24' "$APPIMAGE_FILE" >"$T/app.log" 2>&1
-rc=$?
-set -e
-echo "    Exit-Code: $rc (124 = lief bis zum Timeout = gut)"
-if [[ $rc -ne 124 ]]; then
-	tail -n 40 "$T/app.log" | sed 's/^/    /'
-	fail "App hat sich nach weniger als 25 s beendet (Exit $rc). Log: $(tail -n 5 "$T/app.log" | tr '\n' ' ')"
+display=":$((90 + RANDOM % 9))"
+Xvfb "$display" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+xvfb_pid=$!
+sleep 1
+DISPLAY=$display HOME="$T/home" LAKUEN_NO_UPDATE=1 \
+	"$APPIMAGE_FILE" >"$T/app.log" 2>&1 &
+app_pid=$!
+stop_all() {
+	kill "$app_pid" 2>/dev/null
+	pkill -f "$T" 2>/dev/null || true
+	sleep 1
+	kill "$xvfb_pid" 2>/dev/null || true
+}
+
+found=''
+for _ in $(seq 45); do
+	if ! kill -0 "$app_pid" 2>/dev/null; then
+		tail -n 40 "$T/app.log" | sed 's/^/    /'
+		stop_all
+		fail "App hat sich vorzeitig beendet. Log: $(tail -n 5 "$T/app.log" | tr '\n' ' ')"
+	fi
+	found=$(DISPLAY=$display xdotool search --onlyvisible --class "^${wm_class}\$" 2>/dev/null | head -n1 || true)
+	[[ -n $found ]] && break
+	sleep 1
+done
+if [[ -z $found ]]; then
+	echo '    Sichtbare Fenster:'
+	for w in $(DISPLAY=$display xdotool search --onlyvisible --name '.' 2>/dev/null); do
+		echo "      $(DISPLAY=$display xprop -id "$w" WM_CLASS 2>/dev/null) $(DISPLAY=$display xdotool getwindowname "$w" 2>/dev/null)"
+	done
+	tail -n 20 "$T/app.log" | sed 's/^/    /'
+	stop_all
+	fail "Kein Fenster mit Klasse '$wm_class' erschienen (Taskleisten-Icon würde nicht passen)"
 fi
+echo "    Fenster gefunden: \"$(DISPLAY=$display xdotool getwindowname "$found" 2>/dev/null)\" (Klasse $wm_class)"
+sleep 5
+kill -0 "$app_pid" 2>/dev/null || { stop_all; fail 'App ist kurz nach dem Öffnen abgestürzt'; }
+stop_all
 [[ -f $T/home/.local/share/applications/lakuen-claude.desktop ]] || fail 'Startmenü-Eintrag wurde nicht angelegt'
 echo '    ok'
 echo 'Smoke-Test bestanden.'

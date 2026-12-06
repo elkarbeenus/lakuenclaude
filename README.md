@@ -77,17 +77,29 @@ gh attestation verify Lakuen-Claude-x86_64.AppImage -R elkarbeenus/lakuenclaude
 | `LAKUEN_NO_UPDATE=1` | keine Update-Prüfung |
 | `LAKUEN_FLAGS="--disable-gpu"` | zusätzliche Startparameter, z. B. bei Grafikproblemen |
 
-## Selbst bauen
+## Testen und selbst bauen
 
 ```bash
-./build.sh            # Ergebnis in ./dist
+./test.sh             # schnell: shellcheck + 20 Updater-Tests (ohne Internet)
+./test.sh --full      # komplett: + verifizierter Build + Start-Test mit Fensterprüfung
+./build.sh            # nur bauen, Ergebnis in ./dist
 ```
 
-Benötigt: `bash curl gpg sha256sum bsdtar awk python3`.
+Benötigt: `bash curl gpg sha256sum bsdtar awk python3`, für `--full` zusätzlich
+`Xvfb xdotool xprop`.
+
+### Automatische Tests vor jedem Release (CI)
+
+Der GitHub-Workflow hat zwei Stufen:
+
+1. **Testen**: bei jedem Push, täglich und von Hand. Führt `./test.sh --full` aus.
+2. **Release**: läuft **nur, wenn „Testen“ grün ist**, und veröffentlicht genau das
+   getestete AppImage. Schlägt ein Test fehl, gibt es kein Release und damit auch
+   kein kaputtes Update.
 
 ## Release von Hand auslösen
 
-- Im Tab **Actions** → *Bauen, testen, Release* → **Run workflow**, oder
+- Im Tab **Actions** → *Testen und Release* → **Run workflow**, oder
 - einen Commit auf `main` mit `[release]` in der Nachricht pushen.
 
 ## Deinstallieren
