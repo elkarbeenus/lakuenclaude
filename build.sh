@@ -90,23 +90,52 @@ gpg --quiet --import key.asc
 echo "    Schlüssel ok: $ANTHROPIC_FPR"
 
 step 'Signierten Repo-Index prüfen'
-# apt kennt zwei Formen: InRelease (Signatur eingebettet) oder
-# Release + Release.gpg (Signatur separat). Beide werden gleich streng geprüft.
+# Regel wie bei apt: gültig, wenn mindestens eine Signatur GUT ist und von
+# Anthropics Schlüssel stammt – und keine Signatur UNGÜLTIG ist. Zusätzliche
+# Signaturen von unbekannten Schlüsseln (z. B. bei einem Schlüsselwechsel)
+# stören nicht. Abgelaufene/widerrufene Schlüssel zählen nicht als GUT.
+verify_sig() { # gpg-argumente...
+	local status rc=0
+	status=$(gpg --status-fd 1 "$@" 2>"$WORK/gpg.err") || rc=$?
+	echo "    gpg meldet (Exit $rc):"
+	grep -E '^\[GNUPG:\] (NEWSIG|GOODSIG|VALIDSIG|BADSIG|ERRSIG|NO_PUBKEY|EXPSIG|EXPKEYSIG|REVKEYSIG)' \
+		<<<"$status" | sed 's/^\[GNUPG:\] /      /' || true
+	sed 's/^/      gpg: /' "$WORK/gpg.err"
+	awk -v fpr="$ANTHROPIC_FPR" '
+		/^\[GNUPG:\] NEWSIG/   { good = 0; valid = 0 }
+		/^\[GNUPG:\] BADSIG/   { bad = 1 }
+		/^\[GNUPG:\] GOODSIG/  { good = 1 }
+		/^\[GNUPG:\] VALIDSIG/ { if ($NF == fpr) valid = 1 }
+		{ if (good && valid) ok = 1 }
+		END { exit !(ok && !bad) }' <<<"$status"
+}
+
+verified=false
 code=$(try_fetch InRelease "$REPO/dists/stable/InRelease")
 if [[ $code == 200 ]]; then
 	echo '    Form: InRelease'
-	status=$(gpg --status-fd 1 --output Release --decrypt InRelease 2>/dev/null) \
-		|| die 'InRelease: Signaturprüfung fehlgeschlagen'
+	rm -f Release
+	if verify_sig --output Release --decrypt InRelease && [[ -s Release ]]; then
+		verified=true
+	else
+		echo '    InRelease nicht bestätigt – versuche Release + Release.gpg'
+	fi
 else
 	echo "    InRelease nicht vorhanden ($code), nutze Release + Release.gpg"
-	fetch Release "$REPO/dists/stable/Release"
-	fetch Release.gpg "$REPO/dists/stable/Release.gpg"
-	status=$(gpg --status-fd 1 --verify Release.gpg Release 2>/dev/null) \
-		|| die 'Release: Signaturprüfung fehlgeschlagen'
 fi
-# VALIDSIG: letztes Feld = Fingerprint des Hauptschlüssels
-grep -qE "^\[GNUPG:\] VALIDSIG .* ${ANTHROPIC_FPR}\$" <<<"$status" \
-	|| die 'Repo-Index ist nicht von Anthropics Schlüssel signiert'
+if ! $verified; then
+	code=$(try_fetch Release.gpg "$REPO/dists/stable/Release.gpg")
+	if [[ $code == 200 ]]; then
+		fetch Release "$REPO/dists/stable/Release"
+		verify_sig --verify Release.gpg Release && verified=true
+	else
+		echo "    Release.gpg nicht vorhanden ($code)"
+	fi
+fi
+if ! $verified; then
+	[[ -n ${GITHUB_ACTIONS:-} ]] && echo '::error::Repo-Index ist nicht gültig von Anthropics Schlüssel signiert (Details im Log unter "gpg meldet")'
+	die 'Repo-Index ist nicht gültig von Anthropics Schlüssel signiert'
+fi
 echo '    Signatur ok'
 
 step 'Paketliste laden und gegen signierten Index prüfen'

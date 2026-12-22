@@ -6,7 +6,44 @@ set -euo pipefail
 
 APPIMAGE_FILE=$(readlink -f "$1")
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+# Alle Prozesse dieses Tests tragen diese Markierung in ihrer Umgebung. So
+# werden beim Aufräumen genau sie beendet – auch Hintergrundprozesse der App,
+# und nie eine Claude-Instanz, die du selbst gerade offen hast.
+export LAKUEN_SMOKE_MARK="$T"
+xvfb_pid=''
+
+marked_pids() {
+	local p
+	for p in /proc/[0-9]*; do
+		[[ ${p#/proc/} == "$$" ]] && continue
+		grep -qzx "LAKUEN_SMOKE_MARK=$T" "$p/environ" 2>/dev/null && echo "${p#/proc/}"
+	done
+	return 0
+}
+stop_all() {
+	local pids i
+	mapfile -t pids < <(marked_pids)
+	[[ ${#pids[@]} -gt 0 ]] && { kill "${pids[@]}" 2>/dev/null || true; }
+	for i in $(seq 20); do
+		mapfile -t pids < <(marked_pids)
+		[[ ${#pids[@]} -eq 0 ]] && break
+		[[ $i -eq 15 ]] && { kill -9 "${pids[@]}" 2>/dev/null || true; }
+		sleep 0.5
+	done
+	if [[ -n $xvfb_pid ]]; then kill "$xvfb_pid" 2>/dev/null || true; fi
+	return 0
+}
+cleanup() {
+	stop_all
+	local i
+	for i in 1 2 3 4 5; do
+		rm -rf "$T" 2>/dev/null && return 0
+		sleep 1
+	done
+	echo "    Hinweis: Testordner $T konnte nicht ganz gelöscht werden" >&2
+	return 0
+}
+trap cleanup EXIT
 export APPIMAGE_EXTRACT_AND_RUN=1   # CI hat kein FUSE
 for c in Xvfb xdotool xprop; do command -v "$c" >/dev/null || { echo "::error::$c fehlt"; exit 1; }; done
 fail() { echo "::error::$*"; exit 1; }
@@ -40,12 +77,6 @@ sleep 1
 DISPLAY=$display HOME="$T/home" LAKUEN_NO_UPDATE=1 \
 	"$APPIMAGE_FILE" >"$T/app.log" 2>&1 &
 app_pid=$!
-stop_all() {
-	kill "$app_pid" 2>/dev/null
-	pkill -f "$T" 2>/dev/null || true
-	sleep 1
-	kill "$xvfb_pid" 2>/dev/null || true
-}
 
 found=''
 for _ in $(seq 45); do
@@ -96,7 +127,12 @@ if [[ $windows -lt 2 || $profile_files -eq 0 ]]; then
 	fail "Profil-Test fehlgeschlagen (Fenster: $windows, Profildateien: $profile_files)"
 fi
 [[ -d $T/home/.config/Claude ]] || { stop_all; fail 'Standardprofil hat keinen eigenen Datenordner'; }
+echo '    ok'
+
+echo '--> Beenden und Aufräumen'
 stop_all
+left=$(marked_pids)
+[[ -z $left ]] || fail "Prozesse lassen sich nicht beenden: $left"
 [[ -f $T/home/.local/share/applications/lakuen-claude.desktop ]] || fail 'Startmenü-Eintrag wurde nicht angelegt'
 echo '    ok'
 echo 'Smoke-Test bestanden.'
