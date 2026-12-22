@@ -215,7 +215,7 @@ out=$(run)
 grep -q 'läuft gerade' "$T/dialog.log" && ok 'laufende Instanz -> Update wird trotzdem angeboten' || bad 'kein Dialog bei laufender App'
 [[ $out == 'RUN v1.0.0-r1 '* ]] && alive "$pid" \
 	&& ok 'laufende Instanz + Später -> nichts beendet' || bad "laufend+Später: $out"
-kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
 
 fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
 pid=$(fake_running mount-b sleep 300); sleep 0.3
@@ -224,7 +224,7 @@ sleep 0.3
 ! alive "$pid" && ok 'laufende Instanz + Aktualisieren -> sauber beendet' || bad 'laufende Instanz nicht beendet'
 [[ $out == 'RUN v1.1.0-r2 '*"--user-data-dir=$PDIR/Arbeit"* ]] \
 	&& ok '… und neue Version startet im selben Profil' || bad "laufend+Update: $out"
-kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
 
 fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
 pid=$(fake_running mount-c bash -c 'trap "" TERM; while :; do sleep 0.2; done'); sleep 0.3
@@ -232,7 +232,7 @@ out=$(LAKUEN_STOP_TIMEOUT=1 run)
 [[ -z $out ]] && grep -q 'ließ sich nicht automatisch beenden' "$T/dialog.log" \
 	&& cmp -s "$INST" "$SRV/download/v1.1.0-r2/$ASSET" \
 	&& ok 'hängende Instanz -> Update installiert, Hinweis, kein Doppelstart' || bad "hängend: $out"
-kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+kill -9 "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
 
 grep -q 'Actions=check-update;new-profile;' "$desk" && grep -qx "Exec=\"$INST\" --check-update" "$desk" \
 	&& ok 'Rechtsklick-Aktion „Nach Updates suchen“ im Startmenü' || bad 'check-update Aktion fehlt'
