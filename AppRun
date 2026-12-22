@@ -10,6 +10,7 @@
 #
 # Befehle:
 #   --version                 Version ausgeben
+#   --check-update            jetzt nach Updates suchen (meldet immer ein Ergebnis)
 #   --profile NAME [...]      mit Profil NAME starten (eigener Account)
 #   --new-profile [NAME]      Profil + Startmenü-Eintrag anlegen (ohne NAME: Eingabefenster)
 #   --remove-profile NAME     Startmenü-Eintrag entfernen (Daten bleiben erhalten)
@@ -45,10 +46,22 @@ ask_update() { # $1 = Text
 		kdialog --title "$TITLE" --yes-label 'Aktualisieren' --no-label 'Später' --yesno "$1"
 	elif command -v zenity >/dev/null; then
 		zenity --question --title="$TITLE" --ok-label='Aktualisieren' --cancel-label='Später' --text="$1"
+	elif [[ -t 0 ]]; then
+		local answer
+		printf '%s\n[j/N] ' "$1" >&2
+		read -r answer && [[ $answer == [jJyY]* ]]
 	else
 		echo "$1 (kein Dialogprogramm gefunden – Update übersprungen)" >&2
 		return 1
 	fi
+}
+info_box() { # $1 = Text
+	if command -v kdialog >/dev/null; then
+		kdialog --title "$TITLE" --msgbox "$1"
+	elif command -v zenity >/dev/null; then
+		zenity --info --title="$TITLE" --text="$1"
+	fi
+	echo "$TITLE: $1" >&2
 }
 notify() { # $1 = Text
 	if command -v kdialog >/dev/null; then
@@ -99,7 +112,11 @@ Terminal=false
 Categories=Office;Utility;
 MimeType=x-scheme-handler/claude;
 StartupWMClass=$WM_CLASS
-Actions=new-profile;
+Actions=check-update;new-profile;
+
+[Desktop Action check-update]
+Name=Nach Updates suchen
+Exec="$appimage" --check-update
 
 [Desktop Action new-profile]
 Name=Neues Profil (weiterer Account) …
@@ -117,7 +134,52 @@ EOF
 }
 
 # --- 2. Updater ----------------------------------------------------------------
-do_update() { # $1 = neuer Tag
+# Laufende Lakuen-Claude-Instanzen (Hauptprozesse) dieses Benutzers – nur aus
+# AppImages, nie eine systemweit installierte claude-desktop.
+running_pids() {
+	local pid exe
+	for pid in $(pgrep -u "$(id -u)" -x claude-desktop 2>/dev/null); do
+		exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || continue
+		[[ $exe == */usr/lib/claude-desktop/claude-desktop ]] || continue
+		[[ $exe == /usr/lib/claude-desktop/claude-desktop ]] && continue
+		tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- '--type=' && continue
+		echo "$pid"
+	done
+	return 0
+}
+
+# Beendet laufende Instanzen sauber (SIGTERM) und wartet darauf.
+stop_running() {
+	local pids i
+	mapfile -t pids < <(running_pids)
+	[[ ${#pids[@]} -eq 0 ]] && return 0
+	kill -TERM "${pids[@]}" 2>/dev/null || true
+	for ((i = 0; i < ${LAKUEN_STOP_TIMEOUT:-15} * 2; i++)); do
+		[[ -z $(running_pids) ]] && return 0
+		sleep 0.5
+	done
+	return 1
+}
+
+# Neueste Release-Version von GitHub -> stdout. Exit 1 = nicht erreichbar/kaputt.
+fetch_latest() {
+	local json latest
+	command -v curl >/dev/null || return 1
+	json=$(curl -fsS --connect-timeout 3 --max-time 8 \
+		-H 'Accept: application/vnd.github+json' "$API_URL" 2>/dev/null) || return 1
+	latest=$(grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$json" | head -n1 \
+		| sed 's/.*"\([^"]*\)"$/\1/')
+	[[ $latest =~ ^v[0-9A-Za-z.+~-]+$ ]] || return 1
+	echo "$latest"
+}
+
+is_newer() { # $1 = Kandidat
+	[[ $1 != "$CURRENT" ]] || return 1
+	[[ $(printf '%s\n%s\n' "${CURRENT#v}" "${1#v}" | sort -V | tail -n1) == "${1#v}" ]]
+}
+
+# Lädt, prüft und installiert. Exit 0 = installiert.
+download_update() { # $1 = neuer Tag
 	local latest=$1 target=$APPIMAGE dir tmp sums expected actual
 	dir=$(dirname "$target")
 	tmp="$target.update"
@@ -133,7 +195,7 @@ do_update() { # $1 = neuer Tag
 			-o "$tmp" "$DL_BASE/$latest/$ASSET" \
 		|| ! curl -fsSL --retry 2 --max-time 60 -o "$sums" "$DL_BASE/$latest/SHA256SUMS"; then
 		rm -f "$tmp" "$sums"
-		error_box 'Download fehlgeschlagen. Es wird die bisherige Version gestartet.'
+		error_box 'Download fehlgeschlagen. Die bisherige Version bleibt installiert.'
 		return 1
 	fi
 
@@ -142,43 +204,62 @@ do_update() { # $1 = neuer Tag
 	rm -f "$sums"
 	if [[ -z $expected || $expected != "$actual" ]]; then
 		rm -f "$tmp"
-		error_box 'Prüfsumme des Updates stimmt nicht – Update verworfen. Es wird die bisherige Version gestartet.'
+		error_box 'Prüfsumme des Updates stimmt nicht – Update verworfen. Die bisherige Version bleibt installiert.'
 		return 1
 	fi
 
+	# Ersetzen ist auch bei laufender App sicher: sie nutzt weiter die alte Datei.
 	if ! { chmod 755 "$tmp" && mv -f "$tmp" "$target"; }; then
 		rm -f "$tmp"
 		error_box 'Update konnte nicht installiert werden.'
 		return 1
 	fi
-	notify "Aktualisiert auf $latest"
-	# Neue Version starten (ohne erneute Prüfung, im selben Profil)
-	if [[ -n ${PROFILE:-} ]]; then
-		LAKUEN_NO_UPDATE=1 exec "$target" --profile "$PROFILE"
-	fi
-	LAKUEN_NO_UPDATE=1 exec "$target"
+	return 0
 }
 
+restart_new() {
+	if [[ -n ${PROFILE:-} ]]; then
+		LAKUEN_NO_UPDATE=1 exec "$APPIMAGE" --profile "$PROFILE"
+	fi
+	LAKUEN_NO_UPDATE=1 exec "$APPIMAGE"
+}
+
+# $1 = auto (beim Start, still bei Fehlern) | manual (meldet immer ein Ergebnis)
 check_update() {
-	[[ ${LAKUEN_NO_UPDATE:-0} == 1 ]] && return 0
-	[[ -n ${APPIMAGE:-} && -f ${APPIMAGE:-} ]] || return 0   # nur als AppImage
-	[[ $# -eq 0 ]] || return 0                               # z. B. claude://-Login-Link
-	pgrep -x claude-desktop >/dev/null 2>&1 && return 0      # läuft schon
-	command -v curl >/dev/null || return 0
+	local mode=$1; shift
+	if [[ $mode == auto ]]; then
+		[[ ${LAKUEN_NO_UPDATE:-0} == 1 ]] && return 0
+		[[ $# -eq 0 ]] || return 0                           # z. B. claude://-Login-Link
+	fi
+	if [[ -z ${APPIMAGE:-} || ! -f ${APPIMAGE:-} ]]; then    # nur als AppImage
+		[[ $mode == manual ]] && error_box 'Updates gehen nur, wenn Lakuen Claude als AppImage läuft.'
+		return 0
+	fi
 
-	local json latest newest
-	json=$(curl -fsS --connect-timeout 3 --max-time 6 \
-		-H 'Accept: application/vnd.github+json' "$API_URL" 2>/dev/null) || return 0
-	latest=$(grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' <<<"$json" | head -n1 \
-		| sed 's/.*"\([^"]*\)"$/\1/')
-	[[ $latest =~ ^v[0-9A-Za-z.+~-]+$ ]] || return 0
-	[[ $latest == "$CURRENT" ]] && return 0
-	newest=$(printf '%s\n%s\n' "${CURRENT#v}" "${latest#v}" | sort -V | tail -n1)
-	[[ $newest == "${latest#v}" ]] || return 0
+	local latest running text
+	if ! latest=$(fetch_latest); then
+		[[ $mode == manual ]] && error_box "GitHub ist gerade nicht erreichbar. Installiert: $CURRENT"
+		return 0
+	fi
+	if ! is_newer "$latest"; then
+		[[ $mode == manual ]] && info_box "Du hast die neueste Version: $CURRENT"
+		return 0
+	fi
 
-	ask_update "$(printf 'Neue Version verfügbar: %s\nInstalliert: %s\n\nJetzt aktualisieren?' "$latest" "$CURRENT")" \
-		|| return 0
-	do_update "$latest"
+	running=$(running_pids)
+	text=$(printf 'Neue Version verfügbar: %s\nInstalliert: %s' "$latest" "$CURRENT")
+	if [[ -n $running ]]; then
+		text+=$(printf '\n\nClaude läuft gerade (evtl. nur im Hintergrund/Tray).\nZum Aktualisieren werden alle Claude-Fenster geschlossen und Claude neu gestartet.')
+	fi
+	ask_update "$text"$'\n\nJetzt aktualisieren?' || return 0
+	download_update "$latest" || return 0
+
+	if [[ -n $running ]] && ! stop_running; then
+		info_box "Update auf $latest ist installiert. Claude ließ sich nicht automatisch beenden – bitte Claude über das Tray-Symbol beenden und neu starten."
+		exit 0
+	fi
+	notify "Aktualisiert auf $latest"
+	restart_new
 }
 
 
@@ -233,6 +314,7 @@ list_profiles() {
 
 # --- Befehle auswerten -----------------------------------------------------------
 case ${1:-} in
+	--check-update)   check_update manual; exit 0 ;;
 	--new-profile)    shift; new_profile "${1:-}"; exit $? ;;
 	--remove-profile) shift; remove_profile "${1:-}"; exit $? ;;
 	--list-profiles)  list_profiles; exit 0 ;;
@@ -255,7 +337,7 @@ fi
 [[ ${1:-} == claude://* ]] || printf '%s\n' "$PROFILE" > "$STATE_DIR/last-profile" 2>/dev/null
 
 integrate
-check_update "$@"
+check_update auto "$@"
 
 # --- 4. Starten ----------------------------------------------------------------
 flags=()

@@ -91,6 +91,7 @@ cd ~/Applications
 ./Lakuen-Claude-x86_64.AppImage --profile Arbeit          # starten
 ./Lakuen-Claude-x86_64.AppImage --list-profiles           # auflisten
 ./Lakuen-Claude-x86_64.AppImage --remove-profile Arbeit   # Startmenü-Eintrag entfernen
+./Lakuen-Claude-x86_64.AppImage --check-update            # nach Updates suchen
 ```
 
 Daten der Profile liegen in `~/.config/lakuen-claude/profiles/<Name>`, das Standardprofil in
@@ -104,7 +105,22 @@ Daten der Profile liegen in `~/.config/lakuen-claude/profiles/<Name>`, das Stand
 - **Aktualisieren** lädt die neue Version, prüft die **SHA-256-Prüfsumme**, ersetzt das
   AppImage und startet im selben Profil neu. Passt die Prüfsumme nicht, bleibt alles beim Alten.
 - Offline oder bei Fehlern startet einfach die vorhandene Version.
-- Läuft die App schon (z. B. in einem anderen Profil), wird erst beim nächsten Start geprüft.
+- **Läuft Claude schon** (auch nur im Tray), wird trotzdem geprüft. Beim Aktualisieren werden
+  alle Claude-Fenster sauber geschlossen und die neue Version gestartet.
+- **Von Hand prüfen:** Rechtsklick auf „Lakuen Claude“ im Startmenü → **Nach Updates suchen**.
+  Du bekommst immer eine Antwort: neueste Version, Update verfügbar oder GitHub nicht erreichbar.
+
+<details>
+<summary>🩺 Kein Update-Fenster?</summary>
+
+1. Rechtsklick auf „Lakuen Claude“ → **Nach Updates suchen**. Das meldet immer ein Ergebnis.
+2. Installierte Version anzeigen: `~/Applications/Lakuen-Claude-x86_64.AppImage --version`
+3. Neueste Version auf GitHub: [Releases](https://github.com/elkarbeenus/lakuenclaude/releases/latest)
+4. Ältere Versionen (bis r16) prüfen nicht, solange Claude im Hintergrund läuft: Claude über das
+   Tray-Symbol **komplett beenden** und neu starten.
+5. Notfalls einfach das neueste AppImage herunterladen und die alte Datei ersetzen – Anmeldung
+   und Einstellungen bleiben erhalten.
+</details>
 
 ### 🛡️ Datenschutz & Netzwerk – ehrlich erklärt
 
@@ -128,7 +144,9 @@ Bei **jedem** Build, sonst bricht er ab:
 
 1. 🔑 Anthropics Signaturschlüssel muss den Fingerprint
    `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE` haben (aus Anthropics Linux-Doku).
-2. ✍️ Der Paketindex des offiziellen Repos muss mit genau diesem Schlüssel signiert sein.
+2. ✍️ Der Paketindex des offiziellen Repos muss gültig mit genau diesem Schlüssel signiert sein
+   (Regel wie bei apt). Ungültig signierte Varianten werden verworfen, abgelaufene oder
+   widerrufene Schlüssel abgelehnt.
 3. 🧮 Paketliste und `.deb` müssen per SHA-256 zum signierten Index passen.
 4. 📦 Erst dann wird gebaut. Anthropics Installationsskripte werden **nicht** ausgeführt.
 
@@ -155,7 +173,7 @@ gh attestation verify Lakuen-Claude-x86_64.AppImage -R elkarbeenus/lakuenclaude
 ### 🧪 Testen & selbst bauen
 
 ```bash
-./test.sh             # schnell: shellcheck + 35 Updater-/Profil-Tests (ohne Internet)
+./test.sh             # schnell: shellcheck + 44 Updater-/Profil-Tests + 13 Signatur-Tests (ohne Internet)
 ./test.sh --full      # komplett: + verifizierter Build + Start-Test (Fenster, 2 Profile parallel)
 ./build.sh            # nur bauen, Ergebnis in ./dist
 ```
@@ -259,6 +277,7 @@ cd ~/Applications
 ./Lakuen-Claude-x86_64.AppImage --profile Work          # launch
 ./Lakuen-Claude-x86_64.AppImage --list-profiles         # list
 ./Lakuen-Claude-x86_64.AppImage --remove-profile Work   # remove menu entry
+./Lakuen-Claude-x86_64.AppImage --check-update          # check for updates
 ```
 
 Profile data lives in `~/.config/lakuen-claude/profiles/<name>`, the default profile in
@@ -272,7 +291,22 @@ Profile data lives in `~/.config/lakuen-claude/profiles/<name>`, the default pro
 - **Update** downloads the new version, verifies its **SHA-256 checksum**, replaces the
   AppImage and restarts in the same profile. If the checksum doesn't match, nothing changes.
 - Offline or on errors, your current version simply starts.
-- If the app is already running (e.g. in another profile), the check waits until the next launch.
+- **If Claude is already running** (even just in the tray), it still checks. Updating closes all
+  Claude windows cleanly and starts the new version.
+- **Check by hand:** right-click "Lakuen Claude" in the app menu → **Nach Updates suchen**
+  (check for updates). You always get an answer: up to date, update available, or GitHub unreachable.
+
+<details>
+<summary>🩺 No update dialog?</summary>
+
+1. Right-click "Lakuen Claude" → **Nach Updates suchen**. It always reports a result.
+2. Show the installed version: `~/Applications/Lakuen-Claude-x86_64.AppImage --version`
+3. Newest version on GitHub: [Releases](https://github.com/elkarbeenus/lakuenclaude/releases/latest)
+4. Older versions (up to r16) don't check while Claude runs in the background: **fully quit**
+   Claude via its tray icon and start it again.
+5. If all else fails, download the newest AppImage and replace the old file – your sign-in and
+   settings are kept.
+</details>
 
 ### 🛡️ Privacy & network – the honest version
 
@@ -296,7 +330,9 @@ On **every** build, or it aborts:
 
 1. 🔑 Anthropic's signing key must have the fingerprint
    `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE` (from Anthropic's Linux docs).
-2. ✍️ The official repository index must be signed by exactly that key.
+2. ✍️ The official repository index must carry a valid signature from exactly that key (same
+   rule as apt). Variants with an invalid signature are discarded; expired or revoked keys are
+   rejected.
 3. 🧮 The package list and the `.deb` must match the signed index via SHA-256.
 4. 📦 Only then is it built. Anthropic's maintainer scripts are **not** executed.
 
@@ -323,7 +359,7 @@ gh attestation verify Lakuen-Claude-x86_64.AppImage -R elkarbeenus/lakuenclaude
 ### 🧪 Testing & building yourself
 
 ```bash
-./test.sh             # quick: shellcheck + 35 updater/profile tests (offline)
+./test.sh             # quick: shellcheck + 44 updater/profile tests + 13 signature tests (offline)
 ./test.sh --full      # full: + verified build + launch test (window, 2 profiles side by side)
 ./build.sh            # build only, output in ./dist
 ```

@@ -174,11 +174,68 @@ out=$(run --list-profiles)
 [[ $out == *'(Standard)'*Arbeit*'Uni 2'* ]] && ok '--list-profiles' || bad "list: $out"
 run --remove-profile 'Uni 2' >/dev/null
 [[ ! -e $pf && -d "$PDIR/Uni 2" ]] && ok '--remove-profile: Eintrag weg, Daten bleiben' || bad 'remove-profile'
-grep -q 'Actions=new-profile;' "$desk" && ok 'Rechtsklick-Aktion „Neues Profil“ im Startmenü' || bad 'Desktop Action fehlt'
+grep -q 'new-profile;' "$desk" && ok 'Rechtsklick-Aktion „Neues Profil“ im Startmenü' || bad 'Desktop Action fehlt'
 
 fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
 out=$(run --profile Arbeit)
 [[ $out == 'RUN v1.1.0-r2 '*"--user-data-dir=$PDIR/Arbeit"* ]] && ok 'Update im Profil -> Neustart im selben Profil' || bad "Update+Profil: $out"
+
+echo
+echo 'Manuelle Suche und laufende Instanzen'
+
+fresh; set_latest v1.0.0-r1
+out=$(run --check-update)
+[[ -z $out ]] && grep -q -- '--msgbox Du hast die neueste Version: v1.0.0-r1' "$T/dialog.log" \
+	&& ok '--check-update aktuell -> Meldung, App startet nicht' || bad "check-update aktuell: $out"
+
+fresh
+out=$(LAKUEN_UPDATE_API='http://127.0.0.1:1/nope' run --check-update)
+[[ -z $out ]] && grep -q -- '--error GitHub ist gerade nicht erreichbar' "$T/dialog.log" \
+	&& ok '--check-update offline -> Fehlermeldung' || bad "check-update offline: $out"
+
+fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
+out=$(run --check-update)
+[[ $out == 'RUN v1.1.0-r2 '* ]] && cmp -s "$INST" "$SRV/download/v1.1.0-r2/$ASSET" \
+	&& ok '--check-update mit Update -> installiert + neue Version startet' || bad "check-update Update: $out"
+
+# läuft der Prozess wirklich? (Zombies zählen nicht)
+alive() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null) && [[ $st != Z* ]]; }
+# Fake "laufende Instanz": eine Kopie von sleep, die claude-desktop heißt
+fake_running() { # verzeichnis programm args...
+	local dir="$T/$1/usr/lib/claude-desktop"; shift
+	mkdir -p "$dir"
+	cp "$(command -v "$1")" "$dir/claude-desktop"; shift
+	"$dir/claude-desktop" "$@" >/dev/null 2>&1 &
+	echo $!
+}
+
+fresh; set_latest v1.1.0-r2; echo 1 > "$T/answer"
+pid=$(fake_running mount-a sleep 300); sleep 0.3
+out=$(run)
+grep -q 'läuft gerade' "$T/dialog.log" && ok 'laufende Instanz -> Update wird trotzdem angeboten' || bad 'kein Dialog bei laufender App'
+[[ $out == 'RUN v1.0.0-r1 '* ]] && alive "$pid" \
+	&& ok 'laufende Instanz + Später -> nichts beendet' || bad "laufend+Später: $out"
+kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+
+fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
+pid=$(fake_running mount-b sleep 300); sleep 0.3
+out=$(run --profile Arbeit)
+sleep 0.3
+! alive "$pid" && ok 'laufende Instanz + Aktualisieren -> sauber beendet' || bad 'laufende Instanz nicht beendet'
+[[ $out == 'RUN v1.1.0-r2 '*"--user-data-dir=$PDIR/Arbeit"* ]] \
+	&& ok '… und neue Version startet im selben Profil' || bad "laufend+Update: $out"
+kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+
+fresh; set_latest v1.1.0-r2; echo 0 > "$T/answer"
+pid=$(fake_running mount-c bash -c 'trap "" TERM; while :; do sleep 0.2; done'); sleep 0.3
+out=$(LAKUEN_STOP_TIMEOUT=1 run)
+[[ -z $out ]] && grep -q 'ließ sich nicht automatisch beenden' "$T/dialog.log" \
+	&& cmp -s "$INST" "$SRV/download/v1.1.0-r2/$ASSET" \
+	&& ok 'hängende Instanz -> Update installiert, Hinweis, kein Doppelstart' || bad "hängend: $out"
+kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true
+
+grep -q 'Actions=check-update;new-profile;' "$desk" && grep -qx "Exec=\"$INST\" --check-update" "$desk" \
+	&& ok 'Rechtsklick-Aktion „Nach Updates suchen“ im Startmenü' || bad 'check-update Aktion fehlt'
 
 out=$("$T/appdir-v1.0.0-r1/AppRun" --version)
 [[ $out == 'Lakuen Claude v1.0.0-r1' ]] && ok '--version' || bad "--version: $out"
